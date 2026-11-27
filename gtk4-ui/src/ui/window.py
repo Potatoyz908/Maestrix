@@ -1370,6 +1370,13 @@ class MaestrixWindow(WindowActionsMixin, Gtk.ApplicationWindow):
         btn_settings.connect("clicked", lambda _b: self.show_preferences())
         header.pack_end(btn_settings)
 
+        # Light / dark switch without opening Preferences (moon in the light theme, sun in the dark one)
+        self.btn_theme = Gtk.Button(valign=Gtk.Align.CENTER)
+        self.btn_theme.add_css_class("maestri-header-btn")
+        self.btn_theme.connect("clicked", lambda _b: self.toggle_interface_theme())
+        header.pack_end(self.btn_theme)
+        self._paint_theme_button(self.preferences.interface_theme)
+
         # Economy button (leaf) where "Open in Editor" was; the editor stays in View > Open in Editor (Ctrl+Shift+E)
         self.eco_button = EcoButton(self.preferences, self._on_eco_changed)
         header.pack_end(self.eco_button)
@@ -1378,6 +1385,18 @@ class MaestrixWindow(WindowActionsMixin, Gtk.ApplicationWindow):
         self.lbl_status = StatusIndicator("pending", "Conectando...")   # CSS dot in the semantic colour + text (no emoji)
         self.lbl_status.set_margin_end(8)
         header.pack_end(self.lbl_status)
+
+    def _paint_theme_button(self, theme: str) -> None:
+        dark = theme == "dark"
+        self.btn_theme.set_icon_name(icon_name("sun" if dark else "moon"))
+        self.btn_theme.set_tooltip_text("Switch to light theme" if dark else "Switch to dark theme")
+
+    def toggle_interface_theme(self) -> None:
+        """Header sun/moon: flip interfaceTheme on top of the file (Settings may have saved other changes)."""
+        prefs = self.prefs_store.load()
+        prefs.interface_theme = "light" if self.preferences.interface_theme == "dark" else "dark"
+        self.prefs_store.save(prefs)
+        self._on_preferences_changed(prefs)
 
     def _on_eco_changed(self, eco) -> None:
         """Header leaf: persist only the two economy keys on top of the file (Settings may have saved other changes)."""
@@ -1592,6 +1611,8 @@ class MaestrixWindow(WindowActionsMixin, Gtk.ApplicationWindow):
         self.preferences = prefs
         if getattr(self, "eco_button", None) is not None:
             self.eco_button.sync(prefs)
+        if getattr(self, "btn_theme", None) is not None:
+            self._paint_theme_button(prefs.interface_theme)
         self.interface_theme.apply(prefs.interface_theme)
         self.canvas_widget.renderer.dark_mode = prefs.interface_theme == "dark"
         self.terminal_presets_menu.remove_all()
