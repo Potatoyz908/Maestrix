@@ -438,6 +438,7 @@ class NodeContextMenu(_StackMenu):
                 SEPARATOR,
                 Item("blur", "Blur", "maestri-eye-off-symbolic", action=self._close_then(self._toggle_blur),
                      checked=self._blurred()),
+                self._contract("reconnect", "Reconnect", "maestri-reload-symbolic", "reconnect_terminal", self.node_id),
                 self._contract("reload", "Reload", "maestri-reload-symbolic", "reload_terminal", self.node_id),
                 self._contract("unload", "Unload", "maestri-moon-symbolic", "unload_terminal", self.node_id),
                 Item("defaults", "New Element Defaults", "maestri-toggles-symbolic", submenu="defaults"),

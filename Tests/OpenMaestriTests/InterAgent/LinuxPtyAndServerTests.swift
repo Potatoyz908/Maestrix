@@ -163,6 +163,18 @@ final class LinuxPtyAndServerTests: IsolatedDataDirTestCase {
         }
     }
 
+    func testPtyWebSocketNeverBlocksTheCallerOnASlowClient() throws {
+        var fds: [Int32] = [0, 0]
+        XCTAssertEqual(socketpair(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0, &fds), 0)
+        defer { close(fds[1]) }
+        let session = PTYWebSocketSession(fd: fds[0], terminalId: UUID())
+        let chunk = Data(repeating: 0x41, count: 64 * 1024)
+        let start = Date()
+        for _ in 0..<200 { session.enqueue(chunk) }   // 12.5 MB to a client that never reads
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1.0, "enqueue must not wait for the client")
+        XCTAssertFalse(session.isOpen, "a client this far behind is dropped (it reconnects with a fresh snapshot)")
+    }
+
     func testCliShimMakesMaestriAnAliasOfTheCli() throws {
         let cli = FileManager.default.temporaryDirectory.appendingPathComponent("fake-omaestri-\(UUID().uuidString)").path
         XCTAssertTrue(FileManager.default.createFile(atPath: cli, contents: Data("#!/bin/sh\n".utf8),

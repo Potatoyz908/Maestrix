@@ -94,8 +94,9 @@ class SoupPtyTransport:
             self.on_data(data.get_data())
 
     def _on_closed(self, conn) -> None:
-        if self._conn is conn:
-            self._conn = None
+        if self._conn is not conn and self._conn is not None:
+            return   # an old socket replaced by reconnect_now()
+        self._conn = None
         self._status("closed")
         self._maybe_reconnect()
 
@@ -130,6 +131,19 @@ class SoupPtyTransport:
         self._size = (cols, rows)   # re-sent after every (re)connect
         if self.is_open:
             self._conn.send_text(json.dumps({"type": "resize", "cols": cols, "rows": rows}))
+
+    def reconnect_now(self) -> None:
+        """Drop the socket and attach again at once: the core replays the screen, so a stuck view is rebuilt from the PTY."""
+        if self._closed_by_user:
+            return
+        self._attempts = 0
+        if self._timer:
+            GLib.source_remove(self._timer)
+            self._timer = 0
+        conn, self._conn = self._conn, None
+        if conn is not None and conn.get_state() == Soup.WebsocketState.OPEN:
+            conn.close(1000, None)   # its "closed" no longer matches self._conn: no second reconnect is scheduled
+        self.connect()
 
     def close(self) -> None:
         self._closed_by_user = True

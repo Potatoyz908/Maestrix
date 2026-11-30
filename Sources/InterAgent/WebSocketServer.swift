@@ -2,9 +2,11 @@ import Foundation
 #if canImport(Glibc)
 import Glibc
 private let libcSend = Glibc.send
+private let sendFlags = Int32(MSG_NOSIGNAL)   // a client that went away must not kill the server with SIGPIPE
 #elseif canImport(Darwin)
 import Darwin
 private let libcSend = Darwin.send
+private let sendFlags: Int32 = 0
 #endif
 
 enum WebSocketOpcode: UInt8 {
@@ -199,26 +201,58 @@ final class PTYWebSocketSession: @unchecked Sendable {
     private var cancelObserver: (() -> Void)?
     private let lock = NSLock()
     var onClose: ((PTYWebSocketSession) -> Void)?
+    /// Outgoing frames are written on this serial queue, never on the caller's thread: the PTY output observer runs on the
+    /// MainActor, and a blocking send() to a client that reads slowly (UI busy, e.g. while zooming the canvas) used to stall
+    /// the whole server main thread - every terminal froze, keystrokes and resizes included, until the app was restarted.
+    private let writeQueue: DispatchQueue
+    private var pendingBytes = 0
+    /// A client this far behind is dropped; it reconnects and gets a fresh screen snapshot instead of a huge backlog.
+    static let maxPendingBytes = 8 << 20
 
     init(fd: Int32, terminalId: UUID) {
         self.fd = fd
         self.terminalId = terminalId
+        self.writeQueue = DispatchQueue(label: "pty-ws-write-\(terminalId.uuidString.prefix(8))")
     }
 
+    /// Blocking write of the whole buffer (handshake, or from `writeQueue`). Never holds `lock` while blocked.
+    @discardableResult
     func send(data: Data) -> Bool {
         lock.lock()
-        defer { lock.unlock() }
-        guard isOpen else { return false }
+        let open = isOpen
+        lock.unlock()
+        guard open else { return false }
         return data.withUnsafeBytes { raw in
             guard let base = raw.baseAddress else { return false }
             var sent = 0
             let total = raw.count
             while sent < total {
-                let n = libcSend(fd, base + sent, total - sent, 0)
+                let n = libcSend(fd, base + sent, total - sent, sendFlags)
+                if n < 0, errno == EINTR { continue }
                 if n <= 0 { return false }
                 sent += n
             }
             return true
+        }
+    }
+
+    /// Non-blocking for the caller: queue `data` for the writer. Closes the session when the client falls too far behind.
+    func enqueue(_ data: Data) {
+        lock.lock()
+        guard isOpen else { lock.unlock(); return }
+        if pendingBytes + data.count > Self.maxPendingBytes {
+            lock.unlock()
+            close()
+            return
+        }
+        pendingBytes += data.count
+        lock.unlock()
+        writeQueue.async { [self] in
+            let ok = self.send(data: data)
+            self.lock.lock()
+            self.pendingBytes -= data.count
+            self.lock.unlock()
+            if !ok { self.close() }
         }
     }
 
@@ -240,13 +274,13 @@ final class PTYWebSocketSession: @unchecked Sendable {
             if let initialText = LinuxTerminalManager.shared.bufferText(for: self.terminalId),
                !initialText.isEmpty {
                 let frame = WebSocketFraming.makeFrame(opcode: .binary, payload: Data(initialText.utf8))
-                _ = self.send(data: frame)
+                self.enqueue(frame)
             }
 
             self.cancelObserver = LinuxTerminalManager.shared.observeOutput(for: self.terminalId) { [weak self] text in
                 guard let self, self.isOpen else { return }
                 let frame = WebSocketFraming.makeFrame(opcode: .binary, payload: Data(text.utf8))
-                _ = self.send(data: frame)
+                self.enqueue(frame)
             }
         }
 
@@ -294,10 +328,10 @@ final class PTYWebSocketSession: @unchecked Sendable {
                     }
                 case .ping:
                     let pong = WebSocketFraming.makeFrame(opcode: .pong, payload: frame.payload)
-                    _ = send(data: pong)
+                    enqueue(pong)
                 case .close:
                     let closeFrame = WebSocketFraming.makeFrame(opcode: .close, payload: Data())
-                    _ = send(data: closeFrame)
+                    enqueue(closeFrame)
                     close()
                     return
                 default:
@@ -325,10 +359,15 @@ final class PTYWebSocketSession: @unchecked Sendable {
                 cancel()
             }
         }
+        // shutdown() wakes a send()/recv() blocked on this socket; the fd itself is closed on the writer queue, after the
+        // frames already queued (they now fail fast), so a reused fd number can never receive a stale write.
+        let fd = self.fd
         #if canImport(Glibc)
-        _ = Glibc.close(fd)
+        _ = Glibc.shutdown(fd, Int32(SHUT_RDWR))
+        writeQueue.async { _ = Glibc.close(fd) }
         #elseif canImport(Darwin)
-        _ = Darwin.close(fd)
+        _ = Darwin.shutdown(fd, SHUT_RDWR)
+        writeQueue.async { _ = Darwin.close(fd) }
         #endif
 
         let notifyClose = self.onClose

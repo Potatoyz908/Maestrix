@@ -84,6 +84,13 @@ class VteTerminalView(Gtk.ScrolledWindow):
         out = self.term.get_text_range_format(Vte.Format.TEXT, 0, 0, 10_000_000, cols - 1)
         return (out[0] if isinstance(out, tuple) else out) or ""
 
+    def reconnect(self) -> None:
+        """Re-attach to the core's PTY (the shell keeps running): the screen is rebuilt from the core's replay."""
+        if not self.disposed:
+            self.transport.reconnect_now()
+            self.term.queue_resize()
+            self.term.queue_draw()
+
     def set_style(self, family: str | None, size: float | None, theme: str | None) -> None:
         apply_terminal_style(self.term, family, size, theme)
 

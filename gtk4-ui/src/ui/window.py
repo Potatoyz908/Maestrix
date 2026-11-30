@@ -1976,6 +1976,15 @@ class MaestrixWindow(WindowActionsMixin, Gtk.ApplicationWindow):
             threading.Thread(target=worker, name="maestri-terminal-unload", daemon=True).start()
         return True
 
+    def reconnect_terminal(self, node_id: str) -> bool:
+        """Terminal menu > Reconnect: re-attach the view to the core's PTY without restarting the shell (a stuck screen)."""
+        frame = self.canvas_widget.frames.get(norm(node_id))
+        view = getattr(frame, "content", None)
+        if callable(getattr(view, "reconnect", None)):
+            view.reconnect()
+            return True
+        return False
+
     def _rebuild_terminal(self, node: CanvasNode) -> None:
         """Replace the node's widget (same frame/selection) so it attaches to the fresh PTY."""
         if self._find_node(node.id) is None:
